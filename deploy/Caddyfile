@@ -1,0 +1,4 @@
+{$YUNET_DOMAIN:localhost} {
+    reverse_proxy yunet:5000
+    header Strict-Transport-Security "max-age=31536000"
+}

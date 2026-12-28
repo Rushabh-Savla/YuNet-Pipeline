@@ -1,0 +1,9 @@
+.git
+.venv
+venv
+.env
+.env.*
+secrets
+weights
+__pycache__
+**/__pycache__

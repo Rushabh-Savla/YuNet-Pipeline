@@ -108,38 +108,42 @@ from `weights/` so the configured `face_detection_yunet_2026may.onnx` is found.
 
 ## 3. Configure and run the RTSP application
 
-Before starting the app, edit `RTSP` in `src/main_rtsp.py` and set it to the
-camera's RTSP URL. Do not commit camera credentials. For example, the URL
-typically has the form:
-
-```text
-rtsp://USERNAME:PASSWORD@CAMERA_HOST:554/STREAM_PATH
-```
-
-Run the application from the `weights/` directory:
+Camera credentials are no longer stored in the source. Create the required
+secret files (the initialization command prompts without echoing passwords):
 
 ```bash
+python deploy/init-secrets.py
+```
+
+For production, use the HTTPS deployment described in
+[Authentication and deployment](deploy/AUTHENTICATION.md). For a local-only
+development run over HTTP, from the repository root:
+
+```bash
+export YUNET_USERNAME_FILE="$PWD/secrets/username"
+export YUNET_PASSWORD_HASH_FILE="$PWD/secrets/password_hash"
+export YUNET_SESSION_KEY_FILE="$PWD/secrets/session_key"
+export YUNET_JWT_KEY_FILE="$PWD/secrets/jwt_key"
+export YUNET_RTSP_URL_FILE="$PWD/secrets/rtsp_url"
+export YUNET_COOKIE_SECURE=0
 cd weights
 python ../src/main_rtsp.py
 ```
 
-Open **http://127.0.0.1:5000** in a browser on the same machine. The page shows
-the live annotated stream; **/video** serves the MJPEG stream directly.
-
-The server binds to `127.0.0.1`, so it is accessible only from the local
-machine by default. To expose it to other machines, change the `host` argument
-in the `app.run(...)` call in `src/main_rtsp.py` and ensure access is properly
-restricted by your network/firewall configuration.
+Open **http://127.0.0.1:5000** and sign in. The page shows the live stream;
+`/video` requires a valid session or bearer token. The development server
+binds to loopback only. Do not change it to a public bind or disable secure
+cookies for a network deployment.
 
 ### RTSP application settings
 
-The following values are constants near the top of `src/main_rtsp.py`; edit
-them there before launch:
+The following values are runtime configuration or constants near the top of
+`src/main_rtsp.py`:
 
 | Setting | Default | Description |
 | --- | ---: | --- |
 | `MODEL` | `face_detection_yunet_2026may.onnx` | ONNX model filename, resolved from the current working directory. |
-| `RTSP` | Placeholder URL | Camera stream URL. Replace it with a valid camera URL. |
+| `YUNET_RTSP_URL` / `YUNET_RTSP_URL_FILE` | Required | Camera URL supplied at runtime; never commit it. |
 | `PORT` | `5000` | Local Flask server port. |
 | `SCORE` | `0.60` | YuNet confidence threshold; tune against representative video. |
 | `NMS` | `0.30` | Non-maximum-suppression threshold. |
@@ -276,6 +280,7 @@ Each detection is represented internally by 15 values:
 endpoint (`POST /predict`). The endpoint expects an image file in the multipart
 form field named `image`; its intended JSON response includes the face count,
 an annotated JPEG as a base64 data URL, and face box/confidence values.
+The endpoint now requires a bearer JWT; browser cookies alone are not accepted.
 
 **This entry point is not currently runnable as checked in.** It points to a
 model beside `src/main.py` that is not included there, calls `prep` and `post`
@@ -300,6 +305,13 @@ with signatures that do not match the shared helpers, and renders
 
 ## Development notes
 
-The repository does not currently include an automated test suite. The dynamic
-model conversion script includes a CUDA inference shape check. Activate the
-virtual environment before running the application or conversion utility.
+Run the GPU-independent authentication tests:
+
+```bash
+python -m pip install -r requirements-auth.txt
+python -m unittest discover -s tests -v
+```
+
+The dynamic model conversion script includes a CUDA inference shape check.
+See [Authentication and deployment](deploy/AUTHENTICATION.md) for the request
+flow, token lifecycle, production setup and limitations.

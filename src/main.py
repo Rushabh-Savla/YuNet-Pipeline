@@ -11,11 +11,13 @@ from flask import (
     request,
 )
 
+from auth import configure_auth
 from preprocess import prep
 from postprocess import post
 
 
 app = Flask(__name__)
+configure_auth(app)
 
 
 model = (

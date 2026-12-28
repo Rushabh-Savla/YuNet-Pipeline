@@ -4,7 +4,8 @@ import time
 import cv2
 import numpy as np
 import onnxruntime as ort
-from flask import Response
+from flask import Response, g, jsonify
+from auth import configure_auth, csrf_token, read_secret
 from flask import Flask
 from flask import render_template_string
 
@@ -20,9 +21,9 @@ MODEL = (
     "face_detection_yunet_2026may.onnx"
 )
 
-RTSP = (
-    "rtsp://admin:admin@192.168.1.240:554/ch24/0"
-)
+RTSP = read_secret("YUNET_RTSP_URL")
+if not RTSP.startswith(("rtsp://", "rtsps://")):
+    raise RuntimeError("YUNET_RTSP_URL must use rtsp:// or rtsps://")
 
 PORT = 5000
 
@@ -52,6 +53,7 @@ BUF = 1
 app = Flask(
     __name__
 )
+configure_auth(app)
 
 
 # =========================================================
@@ -63,6 +65,7 @@ class State:
     def __init__(self):
         self.frame = None
         self.image = None
+        self.last_image_at = 0.0
 
         self.seq = 0
 
@@ -81,6 +84,7 @@ class State:
 
 
 state = State()
+stream_slots = threading.BoundedSemaphore(8)
 
 
 # =========================================================
@@ -695,6 +699,7 @@ def detect():
         with state.lock:
 
             state.image = jpeg
+            state.last_image_at = time.monotonic()
 
             state.faces = (
                 len(faces)
@@ -809,6 +814,10 @@ YuNet RTSP Detection
 
 <div class="subtitle">
 CUDA GPU • ID | Confidence • Dynamic-resolution YuNet
+<form method="post" action="/logout">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button type="submit">Sign out</button>
+</form>
 </div>
 
 </div>
@@ -833,15 +842,15 @@ CUDA GPU • ID | Confidence • Dynamic-resolution YuNet
 def home():
 
     return render_template_string(
-        HTML
+        HTML, csrf=csrf_token()
     )
 
 
-def stream():
+def stream(expires_at):
 
     last = None
 
-    while state.running:
+    while state.running and time.time() < expires_at:
 
         with state.lock:
 
@@ -882,13 +891,42 @@ def stream():
 @app.get("/video")
 def video():
 
-    return Response(
-        stream(),
-        mimetype=(
-            "multipart/x-mixed-replace;"
-            " boundary=frame"
-        ),
+    if not stream_slots.acquire(blocking=False):
+        return jsonify(error="Stream capacity reached"), 503
+    response = Response(
+        stream(g.auth_expiry),
+        mimetype="multipart/x-mixed-replace; boundary=frame",
     )
+    response.call_on_close(stream_slots.release)
+    return response
+
+
+@app.get("/healthz")
+def health():
+    return jsonify(status="ok")
+
+
+@app.get("/readyz")
+def ready():
+    with state.lock:
+        fresh = state.running and state.last_image_at > 0 and time.monotonic() - state.last_image_at < 10
+    return jsonify(status="ready" if fresh else "not_ready"), 200 if fresh else 503
+
+
+def start_pipeline():
+    """Call once in the serving worker; never preload/fork CUDA state."""
+    reader = Reader(RTSP)
+    reader.start()
+    detector = threading.Thread(target=detect, daemon=True)
+    detector.start()
+    return reader, detector
+
+
+def stop_pipeline(pipeline):
+    state.running = False
+    reader, detector = pipeline
+    reader.stop()
+    detector.join(timeout=2.0)
 
 
 # =========================================================
@@ -896,83 +934,8 @@ def video():
 # =========================================================
 
 if __name__ == "__main__":
-
-    print()
-    print(
-        "Model:",
-        MODEL,
-    )
-
-    print(
-        "Input:",
-        input_info.shape,
-    )
-
-    print(
-        "Providers:",
-        session_providers,
-    )
-
-    print()
-    print(
-        "RTSP:",
-        RTSP,
-    )
-
-    print(
-        "Score:",
-        SCORE,
-    )
-
-    print(
-        "NMS:",
-        NMS,
-    )
-
-    print()
-    print(
-        "Starting RTSP reader..."
-    )
-
-    reader = Reader(
-        RTSP
-    )
-
-    reader.start()
-
-    print(
-        "Starting detector..."
-    )
-
-    detector = threading.Thread(
-        target=detect,
-        daemon=True,
-    )
-
-    detector.start()
-
-    print()
-    print(
-        "Open in browser:"
-    )
-
-    print(
-        "http://127.0.0.1:5000"
-    )
-
-    print()
-
+    pipeline = start_pipeline()
     try:
-
-        app.run(
-            host="127.0.0.1",
-            port=PORT,
-            threaded=True,
-            debug=False,
-        )
-
+        app.run(host="127.0.0.1", port=PORT, threaded=True, debug=False)
     finally:
-
-        state.running = False
-
-        reader.stop()
+        stop_pipeline(pipeline)
