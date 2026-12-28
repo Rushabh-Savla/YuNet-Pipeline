@@ -4,3 +4,10 @@
 .python-version
 
 /weights
+.venv/
+.env
+.env.*
+!.env.example
+secrets/
+__pycache__/
+*.pyc

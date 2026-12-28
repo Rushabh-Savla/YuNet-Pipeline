@@ -1,0 +1,64 @@
+services:
+  yunet:
+    build:
+      context: .
+      dockerfile: Dockerfile.app
+    restart: unless-stopped
+    environment:
+      YUNET_USERNAME_FILE: /run/secrets/username
+      YUNET_PASSWORD_HASH_FILE: /run/secrets/password_hash
+      YUNET_SESSION_KEY_FILE: /run/secrets/session_key
+      YUNET_JWT_KEY_FILE: /run/secrets/jwt_key
+      YUNET_RTSP_URL_FILE: /run/secrets/rtsp_url
+      YUNET_TRUST_PROXY: "1"
+      YUNET_COOKIE_SECURE: "1"
+    secrets:
+      - username
+      - password_hash
+      - session_key
+      - jwt_key
+      - rtsp_url
+    volumes:
+      - ./weights:/app/weights:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      yunet:
+        condition: service_healthy
+    environment:
+      YUNET_DOMAIN: ${YUNET_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+secrets:
+  username:
+    file: ./secrets/username
+  password_hash:
+    file: ./secrets/password_hash
+  session_key:
+    file: ./secrets/session_key
+  jwt_key:
+    file: ./secrets/jwt_key
+  rtsp_url:
+    file: ./secrets/rtsp_url
+volumes:
+  caddy_data:
+  caddy_config:
